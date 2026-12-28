@@ -200,7 +200,6 @@ class KeyRemapper {
     // US配列のキーボードで打った記号がJISの記号に化ける（Shift+2 が " になる等）。
     private var sourceKeyboardType: Int64?
     private(set) var layout: KeyboardLayout = KeyboardLayout.saved // キーボード側の英字配列
-    private(set) var keyboardType: KeyboardType = KeyboardType.saved // 記号の配列（自動 / JIS / US）
 
     private convenience init() {
         // かな変換設定はアプリバンドル同梱の Naginata.yaml のみを使う。
@@ -260,11 +259,6 @@ class KeyRemapper {
         resetAllState()
         layout = newLayout
         KeyboardLayout.saved = newLayout
-    }
-
-    func setKeyboardType(_ newType: KeyboardType) {
-        keyboardType = newType
-        KeyboardType.saved = newType
     }
 
     func toggleEnabled() {
@@ -518,8 +512,7 @@ class KeyRemapper {
 
         let originalKeyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
-        let resolvedKeyboardType = keyboardType.resolve(source: event.getIntegerValueField(.keyboardEventKeyboardType))
-        sourceKeyboardType = resolvedKeyboardType
+        sourceKeyboardType = event.getIntegerValueField(.keyboardEventKeyboardType)
 
         // control + shift + 1で有効化、control + shift + 0で無効化
         if handleToggleShortcut(for: originalKeyCode, flags: flags, type: type) {
@@ -528,11 +521,6 @@ class KeyRemapper {
 
         // 無効時（サスペンド中）はすべて素通し。ここより上でトグルショートカットは処理済み。
         guard isEnabled else { return Unmanaged.passRetained(event) }
-
-        // JIS / US を指定しているときは、素通しするキーも指定した配列として解釈させる
-        if keyboardType.overridesSource {
-            event.setIntegerValueField(.keyboardEventKeyboardType, value: resolvedKeyboardType)
-        }
 
         let mode = getCurrentInputMode()
 

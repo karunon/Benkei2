@@ -298,34 +298,6 @@ struct Benkei2Tests {
         #expect(event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_2))
     }
 
-    // MARK: - 記号配列の指定（自動 / JIS / US）
-
-    func layoutType(_ keyboardType: Int64) -> UInt32 {
-        return KBGetLayoutType(Int16(keyboardType))
-    }
-
-    @Test func testAutoKeepsSourceKeyboardType() async throws {
-        #expect(KeyboardType.auto.resolve(source: Benkei2Tests.ansiKeyboardType) == Benkei2Tests.ansiKeyboardType)
-        #expect(KeyboardType.auto.resolve(source: Benkei2Tests.jisKeyboardType) == Benkei2Tests.jisKeyboardType)
-    }
-
-    @Test func testJISForcesJISKeyboardType() async throws {
-        // Karabiner の仮想キーボード（US）経由でも、JIS配列の記号として解釈させる
-        #expect(layoutType(KeyboardType.jis.resolve(source: Benkei2Tests.ansiKeyboardType)) == UInt32(kKeyboardJIS))
-        #expect(layoutType(KeyboardType.jis.resolve(source: Benkei2Tests.jisKeyboardType)) == UInt32(kKeyboardJIS))
-    }
-
-    @Test func testUSForcesANSIKeyboardType() async throws {
-        #expect(layoutType(KeyboardType.us.resolve(source: Benkei2Tests.jisKeyboardType)) == UInt32(kKeyboardANSI))
-        #expect(layoutType(KeyboardType.us.resolve(source: Benkei2Tests.ansiKeyboardType)) == UInt32(kKeyboardANSI))
-    }
-
-    @Test func testOnlyManualTypesOverrideSource() async throws {
-        #expect(!KeyboardType.auto.overridesSource)
-        #expect(KeyboardType.jis.overridesSource)
-        #expect(KeyboardType.us.overridesSource)
-    }
-
     // MARK: - 初回権限チェックとイベントタップ起動フロー
 
     @Test func testPermissionWaitDoesNotCreateEventTapBeforeTrusted() async throws {
