@@ -52,6 +52,8 @@ xattr -dr com.apple.quarantine Benkei2.app
 - [x] IMEオン（全角、カナ漢字変換モード）は、HJ同時押し。
 
 - [x] ctrl, cmd, optを押している時はqwerty配列に戻る。
+- [x] キーボード本体やKarabinerでColemak DH（Matrix）にしている場合は、メニューの「キーボードの英字配列」でColemak DHを選ぶ。かなは物理位置（QWERTYでの位置）のまま打てる。HJ同時押しは刻印M・N、FG同時押しは刻印T・Gになる。
+- [x] JIS配列とUS配列のキーボードを併用しても、記号は打ったキーボードの配列どおりに出る（既定の「自動」で、キーボードの種別を引き継ぐ）。Karabiner-Elements などを経由すると、どのキーボードで打っても仮想キーボードの種別になる。記号がズレるときは、メニューの「キーボードの記号配列」でJIS / USを指定する。
 - [ ] SandS（シフトキーとスペースキーを兼ねる）を使用。
 - [x] MV同時押しにエンター。
 

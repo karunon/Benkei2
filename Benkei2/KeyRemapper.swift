@@ -192,9 +192,15 @@ class KeyRemapper {
     private var allowRepeat: Bool = false // キーリピートを許可するかどうか
 
     // 英字モードで同時押しするとかなモードへ切り替えるキー（HJ）
-    private let kanaOnKeys: [Int] = [kVK_ANSI_H, kVK_ANSI_J]
+    private let kanaOnKeys: [Int] = [kVK_ANSI_H, kVK_ANSI_J] // 物理位置
     private var hjbuf: Int = -1 // かなオン同時押し判定用のバッファ
     private var lastMode: String = "" // 前回のイベント時の日英モード
+    // 直近に受け取ったキー入力のキーボード種別（JIS / ANSI など）。
+    // 送り直すイベントに付けないと、macOS は既定（内蔵キーボードの種別）として解釈し、
+    // US配列のキーボードで打った記号がJISの記号に化ける（Shift+2 が " になる等）。
+    private var sourceKeyboardType: Int64?
+    private(set) var layout: KeyboardLayout = KeyboardLayout.saved // キーボード側の英字配列
+    private(set) var keyboardType: KeyboardType = KeyboardType.saved // 記号の配列（自動 / JIS / US）
 
     private convenience init() {
         // かな変換設定はアプリバンドル同梱の Naginata.yaml のみを使う。
@@ -246,6 +252,19 @@ class KeyRemapper {
         ng.reset()
         pressedKeys.removeAll()
         hjbuf = -1
+    }
+
+    func setLayout(_ newLayout: KeyboardLayout) {
+        guard layout != newLayout else { return }
+        // 押下中のキーは旧配列のキーコードで記録されているので捨てる
+        resetAllState()
+        layout = newLayout
+        KeyboardLayout.saved = newLayout
+    }
+
+    func setKeyboardType(_ newType: KeyboardType) {
+        keyboardType = newType
+        KeyboardType.saved = newType
     }
 
     func toggleEnabled() {
@@ -499,6 +518,8 @@ class KeyRemapper {
 
         let originalKeyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
+        let resolvedKeyboardType = keyboardType.resolve(source: event.getIntegerValueField(.keyboardEventKeyboardType))
+        sourceKeyboardType = resolvedKeyboardType
 
         // control + shift + 1で有効化、control + shift + 0で無効化
         if handleToggleShortcut(for: originalKeyCode, flags: flags, type: type) {
@@ -507,6 +528,11 @@ class KeyRemapper {
 
         // 無効時（サスペンド中）はすべて素通し。ここより上でトグルショートカットは処理済み。
         guard isEnabled else { return Unmanaged.passRetained(event) }
+
+        // JIS / US を指定しているときは、素通しするキーも指定した配列として解釈させる
+        if keyboardType.overridesSource {
+            event.setIntegerValueField(.keyboardEventKeyboardType, value: resolvedKeyboardType)
+        }
 
         let mode = getCurrentInputMode()
 
@@ -530,6 +556,9 @@ class KeyRemapper {
             return Unmanaged.passRetained(event)
         }
 
+        // なぎなたの判定は物理位置で行う。素通し・再送出には元のキーコードを使う。
+        let physicalKeyCode = layout.toPhysical(originalKeyCode)
+
         // キーリピートが無効
         if type == .keyDown {
             if pressedKeys.contains(originalKeyCode) {
@@ -547,7 +576,7 @@ class KeyRemapper {
                 // 押下を記録していないキーのkeyUpは握りつぶさず素通しする。
                 // （無効状態で押して有効化後に離した等でキーが押しっぱなしになるのを防ぐ）
                 // 双方の押下状態がずれている場合はここで捨てて次の入力に持ち越さない。
-                if ng.pressedKeys.contains(originalKeyCode) {
+                if ng.pressedKeys.contains(physicalKeyCode) {
                     resetAllState()
                 }
                 return Unmanaged.passRetained(event)
@@ -555,62 +584,28 @@ class KeyRemapper {
         }
 
         // 英字モードでHJ同時押しするとかなモードへ切り替える。
-        // 片方が押されたら送出を保留し、続けてもう片方が押されたらJIS_Kanaを送る。
         if mode == "en" {
-            if type == .keyDown {
-                if hjbuf == -1 {
-                    if !keyRepeat && kanaOnKeys.contains(originalKeyCode) {
-                        hjbuf = originalKeyCode
-                        return nil
-                    }
-                } else if keyRepeat && hjbuf == originalKeyCode {
-                    // 保留中のH/Jが長押しでキーリピートに入った。
-                    // 保留分のkeyDownを1回流して保留を解除し、以降のリピートはOSイベントを素通しする。
-                    postKeyEvent(keyCode: hjbuf, keyDown: true)
-                    hjbuf = -1
-                    return Unmanaged.passRetained(event)
-                } else {
-                    if hjbuf + originalKeyCode == kanaOnKeys[0] + kanaOnKeys[1] {
-                        // HJ同時押し成立。かなモードへ切り替える
-                        sendJISKanaKey()
-                        hjbuf = -1
-                        return nil
-                    } else {
-                        // 同時押し不成立。保留したキーを送出する。
-                        // 今回のキーを素通しすると戻り値が先に下流へ渡り、後から届く
-                        // 保留キーに追い越されて順序が逆転する（hu → uh）ため、
-                        // 今回のキーも同じ経路で送出して順序を保つ。
-                        postKeyEvent(keyCode: hjbuf, keyDown: true)
-                        postKeyEvent(keyCode: hjbuf, keyDown: false)
-                        pressedKeys.remove(hjbuf)
-                        hjbuf = -1
-                        postKeyEvent(keyCode: originalKeyCode, keyDown: true)
-                        return nil
-                    }
-                }
-            } else if type == .keyUp {
-                if hjbuf > -1 && hjbuf == originalKeyCode {
-                    // 保留中のキーが単独で離された。通常のキー入力として送出する
-                    postKeyEvent(keyCode: hjbuf, keyDown: true)
-                    postKeyEvent(keyCode: hjbuf, keyDown: false)
-                    pressedKeys.remove(hjbuf)
-                    hjbuf = -1
-                    return nil
-                }
+            switch handleKanaOnChord(type: type, originalKeyCode: originalKeyCode, physicalKeyCode: physicalKeyCode) {
+            case .consume:
+                return nil
+            case .passThrough:
+                return Unmanaged.passRetained(event)
+            case .notHandled:
+                break
             }
         }
 
         if mode == "ja" {
-            if ng.isNaginata(kc: originalKeyCode) {
+            if ng.isNaginata(kc: physicalKeyCode) {
                 if !allowRepeat && keyRepeat {
                     return nil
                 }
                 if type == .keyUp {
-                    let targetKeys = ng.ngRelease(kc: originalKeyCode)
+                    let targetKeys = ng.ngRelease(kc: physicalKeyCode)
                     handleTargetKeys(targetKeys)
                     return nil
                 } else if type == .keyDown {
-                    let targetKeys = ng.ngPress(kc: originalKeyCode)
+                    let targetKeys = ng.ngPress(kc: physicalKeyCode)
                     handleTargetKeys(targetKeys)
                     return nil
                 }
@@ -630,19 +625,82 @@ class KeyRemapper {
         tapKey(keyCode: kVK_JIS_Kana)
     }
 
-    private func postKeyEvent(keyCode: Int, keyDown: Bool) {
-        if let keyEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keyCode), keyDown: keyDown) {
-            keyEvent.setIntegerValueField(.eventSourceUserData, value: 1)
-            keyEvent.post(tap: .cgSessionEventTap)
+    /// 送り直すキーイベントを作る。自分で送った印と、元の入力のキーボード種別を付ける。
+    /// HJ同時押し判定で、元のイベントをどう扱うか
+    private enum ChordResult {
+        case notHandled   // 以降の処理へ進む
+        case consume      // イベントを握りつぶす
+        case passThrough  // イベントをそのまま流す
+    }
+
+    /// 英字モードでのHJ同時押し判定。
+    /// 片方が押されたら送出を保留し、続けてもう片方が押されたらJIS_Kanaを送る。
+    private func handleKanaOnChord(type: CGEventType, originalKeyCode: Int, physicalKeyCode: Int) -> ChordResult {
+        if type == .keyUp {
+            guard hjbuf > -1 && hjbuf == originalKeyCode else { return .notHandled }
+            // 保留中のキーが単独で離された。通常のキー入力として送出する
+            flushHeldKey()
+            return .consume
         }
+        guard type == .keyDown else { return .notHandled }
+
+        if hjbuf == -1 {
+            guard !keyRepeat && kanaOnKeys.contains(physicalKeyCode) else { return .notHandled }
+            hjbuf = originalKeyCode
+            return .consume
+        }
+        if keyRepeat && hjbuf == originalKeyCode {
+            // 保留中のH/Jが長押しでキーリピートに入った。
+            // 保留分のkeyDownを1回流して保留を解除し、以降のリピートはOSイベントを素通しする。
+            postKeyEvent(keyCode: hjbuf, keyDown: true)
+            hjbuf = -1
+            return .passThrough
+        }
+        if layout.toPhysical(hjbuf) + physicalKeyCode == kanaOnKeys[0] + kanaOnKeys[1] {
+            // HJ同時押し成立。かなモードへ切り替える
+            sendJISKanaKey()
+            hjbuf = -1
+            return .consume
+        }
+        // 同時押し不成立。保留したキーを送出する。
+        // 今回のキーを素通しすると戻り値が先に下流へ渡り、後から届く
+        // 保留キーに追い越されて順序が逆転する（hu → uh）ため、
+        // 今回のキーも同じ経路で送出して順序を保つ。
+        flushHeldKey()
+        postKeyEvent(keyCode: originalKeyCode, keyDown: true)
+        return .consume
+    }
+
+    /// 保留中のH/Jを1打鍵として送出し、保留を解除する
+    private func flushHeldKey() {
+        postKeyEvent(keyCode: hjbuf, keyDown: true)
+        postKeyEvent(keyCode: hjbuf, keyDown: false)
+        pressedKeys.remove(hjbuf)
+        hjbuf = -1
+    }
+
+    static func makeKeyEvent(keyCode: Int, keyDown: Bool, flags: CGEventFlags? = nil, keyboardType: Int64?) -> CGEvent? {
+        guard let keyEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keyCode), keyDown: keyDown) else {
+            return nil
+        }
+        keyEvent.setIntegerValueField(.eventSourceUserData, value: 1)
+        if let flags = flags {
+            keyEvent.flags = flags
+        }
+        if let keyboardType = keyboardType {
+            keyEvent.setIntegerValueField(.keyboardEventKeyboardType, value: keyboardType)
+        }
+        return keyEvent
+    }
+
+    private func postKeyEvent(keyCode: Int, keyDown: Bool) {
+        KeyRemapper.makeKeyEvent(keyCode: keyCode, keyDown: keyDown, keyboardType: sourceKeyboardType)?
+            .post(tap: .cgSessionEventTap)
     }
 
     private func postKeyEventWithFlags(keyCode: Int, keyDown: Bool, flags: CGEventFlags = []) {
-        if let keyEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keyCode), keyDown: keyDown) {
-            keyEvent.setIntegerValueField(.eventSourceUserData, value: 1)
-            keyEvent.flags = flags
-            keyEvent.post(tap: .cgSessionEventTap)
-        }
+        KeyRemapper.makeKeyEvent(keyCode: keyCode, keyDown: keyDown, flags: flags, keyboardType: sourceKeyboardType)?
+            .post(tap: .cgSessionEventTap)
     }
 
     private func postUnicodeEvent(unicodeString: [UniChar], keyDown: Bool) {

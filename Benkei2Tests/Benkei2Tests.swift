@@ -228,6 +228,104 @@ struct Benkei2Tests {
         #expect(!ng.isNaginata(kc: kVK_Tab))
     }
 
+    // MARK: - キーボード配列
+
+    @Test func testQwertyKeepsKeyCode() async throws {
+        #expect(KeyboardLayout.qwerty.toPhysical(kVK_ANSI_J) == kVK_ANSI_J)
+        #expect(KeyboardLayout.qwerty.toPhysical(kVK_ANSI_N) == kVK_ANSI_N)
+    }
+
+    @Test func testColemakDHMapsToPhysicalPosition() async throws {
+        let layout = KeyboardLayout.colemakDH
+
+        // 上段: Q W F P B | J L U Y ;
+        #expect(layout.toPhysical(kVK_ANSI_F) == kVK_ANSI_E)
+        #expect(layout.toPhysical(kVK_ANSI_B) == kVK_ANSI_T)
+        #expect(layout.toPhysical(kVK_ANSI_Semicolon) == kVK_ANSI_P)
+        // 中段: A R S T G | M N E I O
+        #expect(layout.toPhysical(kVK_ANSI_T) == kVK_ANSI_F)
+        #expect(layout.toPhysical(kVK_ANSI_M) == kVK_ANSI_H)
+        #expect(layout.toPhysical(kVK_ANSI_N) == kVK_ANSI_J)
+        #expect(layout.toPhysical(kVK_ANSI_O) == kVK_ANSI_Semicolon)
+        // 下段: Z X C D V | K H , . /
+        #expect(layout.toPhysical(kVK_ANSI_D) == kVK_ANSI_V)
+        #expect(layout.toPhysical(kVK_ANSI_V) == kVK_ANSI_B)
+        #expect(layout.toPhysical(kVK_ANSI_H) == kVK_ANSI_M)
+        // 配列に関係ないキーはそのまま
+        #expect(layout.toPhysical(kVK_Space) == kVK_Space)
+        #expect(layout.toPhysical(kVK_ANSI_Comma) == kVK_ANSI_Comma)
+    }
+
+    @Test func testColemakDHIsBijectionOverNaginataKeys() async throws {
+        let ng = Naginata()
+        let physical = ng.NG_KEYCODE.map { KeyboardLayout.colemakDH.toPhysical($0) }
+
+        // 2つのキーが同じ物理位置へ写ると、どちらかのかなが打てなくなる
+        #expect(Set(physical) == Set(ng.NG_KEYCODE))
+    }
+
+    @Test func testColemakDHTypesKanaAtPhysicalPosition() async throws {
+        let ng = try Benkei2Tests.loadNaginata()
+        let layout = KeyboardLayout.colemakDH
+
+        // QWERTY の J の位置（Colemak DH の N）で「あ」
+        #expect(tap(ng, layout.toPhysical(kVK_ANSI_N)) == [["tap": "A"]])
+        // QWERTY の J+F の位置（Colemak DH の N+T）で「が」
+        #expect(chord(ng, [layout.toPhysical(kVK_ANSI_N), layout.toPhysical(kVK_ANSI_T)]) == [["tap": "G"], ["tap": "A"]])
+    }
+
+    // MARK: - キーボード種別（JIS / US）
+
+    // 46 = ANSI（US配列）, 93 = JIS。KBGetLayoutType で確認できる値
+    static let ansiKeyboardType: Int64 = 46
+    static let jisKeyboardType: Int64 = 93
+
+    @Test func testSyntheticEventKeepsSourceKeyboardType() async throws {
+        // US配列のキーボードから来た入力を送り直しても、US配列として解釈させる
+        let ansi = try #require(KeyRemapper.makeKeyEvent(keyCode: kVK_ANSI_2, keyDown: true, keyboardType: Benkei2Tests.ansiKeyboardType))
+        #expect(ansi.getIntegerValueField(.keyboardEventKeyboardType) == Benkei2Tests.ansiKeyboardType)
+
+        let jis = try #require(KeyRemapper.makeKeyEvent(keyCode: kVK_ANSI_2, keyDown: true, keyboardType: Benkei2Tests.jisKeyboardType))
+        #expect(jis.getIntegerValueField(.keyboardEventKeyboardType) == Benkei2Tests.jisKeyboardType)
+    }
+
+    @Test func testSyntheticEventIsMarkedAndKeepsFlags() async throws {
+        let event = try #require(KeyRemapper.makeKeyEvent(keyCode: kVK_ANSI_2, keyDown: true, flags: .maskShift, keyboardType: Benkei2Tests.ansiKeyboardType))
+
+        // 自分で送ったイベントを再処理しないための印
+        #expect(event.getIntegerValueField(.eventSourceUserData) == 1)
+        #expect(event.flags.contains(.maskShift))
+        #expect(event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_2))
+    }
+
+    // MARK: - 記号配列の指定（自動 / JIS / US）
+
+    func layoutType(_ keyboardType: Int64) -> UInt32 {
+        return KBGetLayoutType(Int16(keyboardType))
+    }
+
+    @Test func testAutoKeepsSourceKeyboardType() async throws {
+        #expect(KeyboardType.auto.resolve(source: Benkei2Tests.ansiKeyboardType) == Benkei2Tests.ansiKeyboardType)
+        #expect(KeyboardType.auto.resolve(source: Benkei2Tests.jisKeyboardType) == Benkei2Tests.jisKeyboardType)
+    }
+
+    @Test func testJISForcesJISKeyboardType() async throws {
+        // Karabiner の仮想キーボード（US）経由でも、JIS配列の記号として解釈させる
+        #expect(layoutType(KeyboardType.jis.resolve(source: Benkei2Tests.ansiKeyboardType)) == UInt32(kKeyboardJIS))
+        #expect(layoutType(KeyboardType.jis.resolve(source: Benkei2Tests.jisKeyboardType)) == UInt32(kKeyboardJIS))
+    }
+
+    @Test func testUSForcesANSIKeyboardType() async throws {
+        #expect(layoutType(KeyboardType.us.resolve(source: Benkei2Tests.jisKeyboardType)) == UInt32(kKeyboardANSI))
+        #expect(layoutType(KeyboardType.us.resolve(source: Benkei2Tests.ansiKeyboardType)) == UInt32(kKeyboardANSI))
+    }
+
+    @Test func testOnlyManualTypesOverrideSource() async throws {
+        #expect(!KeyboardType.auto.overridesSource)
+        #expect(KeyboardType.jis.overridesSource)
+        #expect(KeyboardType.us.overridesSource)
+    }
+
     // MARK: - 初回権限チェックとイベントタップ起動フロー
 
     @Test func testPermissionWaitDoesNotCreateEventTapBeforeTrusted() async throws {

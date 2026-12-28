@@ -44,6 +44,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionSeparatorItem: NSMenuItem?
     private var toggleMenuItem: NSMenuItem?
     private var launchAtLoginMenuItem: NSMenuItem?
+    private var layoutMenuItems: [NSMenuItem] = []
+    private var keyboardTypeMenuItems: [NSMenuItem] = []
     private let onboardingWindowController = OnboardingWindowController()
     private let koyumeishiWindowController = KoyumeishiWindowController()
 
@@ -83,6 +85,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleLaunchAtLogin() {
         LaunchAtLogin.setEnabled(!LaunchAtLogin.isEnabled)
         refreshLaunchAtLoginUI()
+    }
+
+    @objc func selectLayout(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let layout = KeyboardLayout(rawValue: raw) else { return }
+        KeyRemapper.shared.setLayout(layout)
+        refreshLayoutUI()
+    }
+
+    @objc func selectKeyboardType(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let keyboardType = KeyboardType(rawValue: raw) else { return }
+        KeyRemapper.shared.setKeyboardType(keyboardType)
+        refreshKeyboardTypeUI()
     }
 
     func updateStatusBarIcon() {
@@ -130,6 +146,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchItem.state = LaunchAtLogin.isEnabled ? .on : .off
         launchAtLoginMenuItem = launchItem
         menu.addItem(launchItem)
+        let layoutItem = NSMenuItem(title: "キーボードの英字配列", action: nil, keyEquivalent: "")
+        let layoutMenu = NSMenu()
+        layoutMenuItems = KeyboardLayout.allCases.map { layout in
+            let item = NSMenuItem(title: layout.displayName, action: #selector(selectLayout(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = layout.rawValue
+            layoutMenu.addItem(item)
+            return item
+        }
+        layoutItem.submenu = layoutMenu
+        menu.addItem(layoutItem)
+        refreshLayoutUI()
+        let keyboardTypeItem = NSMenuItem(title: "キーボードの記号配列", action: nil, keyEquivalent: "")
+        let keyboardTypeMenu = NSMenu()
+        keyboardTypeMenuItems = KeyboardType.allCases.map { keyboardType in
+            let item = NSMenuItem(title: keyboardType.displayName, action: #selector(selectKeyboardType(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = keyboardType.rawValue
+            keyboardTypeMenu.addItem(item)
+            return item
+        }
+        keyboardTypeItem.submenu = keyboardTypeMenu
+        menu.addItem(keyboardTypeItem)
+        refreshKeyboardTypeUI()
 
         menu.addItem(NSMenuItem.separator())
 
@@ -166,6 +206,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleMenuItem?.isEnabled = isRunning
         toggleMenuItem?.state = KeyRemapper.shared.isActive ? .on : .off
         updateStatusBarIcon()
+    }
+
+    private func refreshLayoutUI() {
+        for item in layoutMenuItems {
+            item.state = (item.representedObject as? String) == KeyRemapper.shared.layout.rawValue ? .on : .off
+        }
+    }
+
+    private func refreshKeyboardTypeUI() {
+        for item in keyboardTypeMenuItems {
+            item.state = (item.representedObject as? String) == KeyRemapper.shared.keyboardType.rawValue ? .on : .off
+        }
     }
 
     private func refreshLaunchAtLoginUI() {
